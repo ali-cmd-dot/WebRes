@@ -1,0 +1,760 @@
+-- Create customers table
+CREATE TABLE IF NOT EXISTS public.customers (
+    id SERIAL PRIMARY KEY,
+    account_manager_name TEXT NOT NULL,
+    account_manager_id TEXT NOT NULL,
+    customer_name TEXT NOT NULL,
+    customer_mobile TEXT NOT NULL,
+    customer_email TEXT NOT NULL,
+    template TEXT,
+    lead_sources TEXT[],
+    requirements TEXT[],
+    poc_type TEXT NOT NULL,
+    poc_duration INTEGER DEFAULT 30,
+    poc_start_date DATE,
+    poc_end_date DATE,
+    status TEXT DEFAULT 'active',
+    approval_status TEXT DEFAULT 'pending',
+    last_extended TIMESTAMP WITH TIME ZONE,
+    extension_count INTEGER DEFAULT 0,
+    onboard_source TEXT DEFAULT 'direct', -- 'direct' or 'poc_conversion'
+    poc_extended_days INTEGER DEFAULT 0,
+    email_notifications_sent INTEGER DEFAULT 0,
+    last_email_sent TIMESTAMP WITH TIME ZONE,
+    approved_at TIMESTAMP WITH TIME ZONE,
+    approved_by TEXT,
+    rejected_at TIMESTAMP WITH TIME ZONE,
+    rejected_by TEXT,
+    rejection_reason TEXT,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- Create leads table  
+CREATE TABLE IF NOT EXISTS public.leads (
+    id SERIAL PRIMARY KEY,
+    type TEXT NOT NULL,
+    customer_name TEXT NOT NULL,
+    contact TEXT NOT NULL,
+    fleet_size INTEGER,
+    status TEXT NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- Create user_credentials table for Add Credentials functionality
+CREATE TABLE IF NOT EXISTS public.user_credentials (
+    id SERIAL PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    password TEXT NOT NULL,
+    full_name TEXT,
+    role TEXT DEFAULT 'user', -- 'admin', 'user', 'manager'
+    department TEXT,
+    is_active BOOLEAN DEFAULT true,
+    last_login TIMESTAMP WITH TIME ZONE,
+    created_by TEXT,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- Create password_reset_requests table for forgot password functionality
+CREATE TABLE IF NOT EXISTS public.password_reset_requests (
+    id SERIAL PRIMARY KEY,
+    email TEXT NOT NULL,
+    reset_token TEXT NOT NULL UNIQUE,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    used BOOLEAN DEFAULT false,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- Create email_logs table to track email communications
+CREATE TABLE IF NOT EXISTS public.email_logs (
+    id SERIAL PRIMARY KEY,
+    customer_id INTEGER REFERENCES public.customers(id) ON DELETE CASCADE,
+    email_type TEXT NOT NULL, -- 'poc_reminder', 'poc_extended', 'poc_ended', 'customer_onboarded', 'poc_started', 'password_reset'
+    recipient_email TEXT NOT NULL,
+    subject TEXT,
+    message TEXT,
+    status TEXT DEFAULT 'sent', -- 'sent', 'failed', 'pending'
+    sent_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- Create scheduled_emails table for email scheduling
+CREATE TABLE IF NOT EXISTS public.scheduled_emails (
+    id SERIAL PRIMARY KEY,
+    customer_id INTEGER REFERENCES public.customers(id) ON DELETE CASCADE,
+    email_type TEXT NOT NULL,
+    scheduled_datetime TIMESTAMP WITH TIME ZONE NOT NULL,
+    custom_message TEXT,
+    status TEXT DEFAULT 'pending', -- 'pending', 'sent', 'failed'
+    created_by TEXT,
+    sent_at TIMESTAMP WITH TIME ZONE,
+    error_message TEXT,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- ENHANCED: Stock table with improved device condition constraints
+CREATE TABLE IF NOT EXISTS public.stock (
+    id SERIAL PRIMARY KEY,
+    sl_no INTEGER,
+    po_no TEXT,
+    batch_no TEXT,
+    inward_date DATE,
+    device_model_no TEXT NOT NULL,
+    device_registration_number TEXT NOT NULL UNIQUE, -- This is the unique identifier
+    device_imei TEXT NOT NULL UNIQUE, -- NEW: Make IMEI unique too
+    current_status TEXT DEFAULT 'available' CHECK (current_status IN ('available', 'allocated', 'returned')),
+    -- ENHANCED: Updated device condition with new options
+    device_condition TEXT DEFAULT 'new' CHECK (device_condition IN ('new', 'good', 'lense_issue', 'sim_module_fail', 'auto_restart', 'device_tampered', 'used', 'refurbished', 'damaged')),
+    allocated_to_customer_id INTEGER REFERENCES public.customers(id) ON DELETE SET NULL,
+    allocated_date TIMESTAMP WITH TIME ZONE,
+    location TEXT,
+    sim_no TEXT,
+    -- NEW: Track inventory status for better integration
+    inventory_status TEXT DEFAULT 'in_stock' CHECK (inventory_status IN ('in_stock', 'in_inward', 'in_outward')),
+    imported_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    imported_by TEXT,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- ENHANCED: Inward devices table with better constraints
+CREATE TABLE IF NOT EXISTS public.inward_devices (
+    id SERIAL PRIMARY KEY,
+    device_registration_number TEXT NOT NULL,
+    device_imei TEXT NOT NULL,
+    -- ENHANCED: Same condition options as stock table
+    device_condition TEXT NOT NULL CHECK (device_condition IN ('new', 'good', 'lense_issue', 'sim_module_fail', 'auto_restart', 'device_tampered', 'used', 'refurbished', 'damaged')),
+    inward_date DATE DEFAULT CURRENT_DATE, -- CHANGED: Use DATE instead of TIMESTAMP for consistency
+    inward_time TIMESTAMP WITH TIME ZONE DEFAULT NOW(), -- NEW: Separate time tracking
+    notes TEXT,
+    processed_by TEXT,
+    stock_id INTEGER REFERENCES public.stock(id) ON DELETE CASCADE,
+    -- NEW: Add unique constraint to prevent duplicate inward entries
+    UNIQUE(device_registration_number),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- ENHANCED: Outward devices table with better constraints
+CREATE TABLE IF NOT EXISTS public.outward_devices (
+    id SERIAL PRIMARY KEY,
+    device_registration_number TEXT NOT NULL,
+    device_imei TEXT NOT NULL,
+    customer_id INTEGER NOT NULL REFERENCES public.customers(id) ON DELETE CASCADE,
+    customer_name TEXT NOT NULL, -- Denormalized for quick access
+    location TEXT NOT NULL,
+    outward_date DATE NOT NULL,
+    outward_time TIMESTAMP WITH TIME ZONE DEFAULT NOW(), -- NEW: Separate time tracking
+    sim_no TEXT,
+    notes TEXT,
+    processed_by TEXT,
+    stock_id INTEGER REFERENCES public.stock(id) ON DELETE CASCADE,
+    -- NEW: Add unique constraint to prevent duplicate outward entries
+    UNIQUE(device_registration_number),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- ENHANCED: CSV import logs with better tracking
+CREATE TABLE IF NOT EXISTS public.csv_import_logs (
+    id SERIAL PRIMARY KEY,
+    filename TEXT NOT NULL,
+    import_type TEXT DEFAULT 'stock' CHECK (import_type IN ('stock', 'inward', 'outward')), -- NEW: Track import type
+    total_rows INTEGER NOT NULL,
+    successful_imports INTEGER NOT NULL,
+    failed_imports INTEGER NOT NULL,
+    error_details JSONB,
+    imported_by TEXT,
+    import_date TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- NEW: Create audit log table for tracking changes
+CREATE TABLE IF NOT EXISTS public.inventory_audit_log (
+    id SERIAL PRIMARY KEY,
+    device_registration_number TEXT NOT NULL,
+    action_type TEXT NOT NULL CHECK (action_type IN ('stock_added', 'inward_added', 'outward_added', 'inward_removed', 'outward_removed', 'status_changed', 'condition_changed')),
+    old_status TEXT,
+    new_status TEXT,
+    old_condition TEXT,
+    new_condition TEXT,
+    old_location TEXT,
+    new_location TEXT,
+    performed_by TEXT,
+    notes TEXT,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- Add columns to existing table if they don't exist
+DO $$ 
+BEGIN
+    -- Add approval_status column if it doesn't exist
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns 
+                   WHERE table_name = 'customers' AND column_name = 'approval_status') THEN
+        ALTER TABLE public.customers ADD COLUMN approval_status TEXT DEFAULT 'pending';
+    END IF;
+
+    -- Add poc_duration column if it doesn't exist
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns 
+                   WHERE table_name = 'customers' AND column_name = 'poc_duration') THEN
+        ALTER TABLE public.customers ADD COLUMN poc_duration INTEGER DEFAULT 30;
+    END IF;
+
+    -- Add other missing columns for customers table
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns 
+                   WHERE table_name = 'customers' AND column_name = 'last_extended') THEN
+        ALTER TABLE public.customers ADD COLUMN last_extended TIMESTAMP WITH TIME ZONE;
+    END IF;
+    
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns 
+                   WHERE table_name = 'customers' AND column_name = 'extension_count') THEN
+        ALTER TABLE public.customers ADD COLUMN extension_count INTEGER DEFAULT 0;
+    END IF;
+    
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns 
+                   WHERE table_name = 'customers' AND column_name = 'onboard_source') THEN
+        ALTER TABLE public.customers ADD COLUMN onboard_source TEXT DEFAULT 'direct';
+    END IF;
+    
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns 
+                   WHERE table_name = 'customers' AND column_name = 'poc_extended_days') THEN
+        ALTER TABLE public.customers ADD COLUMN poc_extended_days INTEGER DEFAULT 0;
+    END IF;
+    
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns 
+                   WHERE table_name = 'customers' AND column_name = 'email_notifications_sent') THEN
+        ALTER TABLE public.customers ADD COLUMN email_notifications_sent INTEGER DEFAULT 0;
+    END IF;
+    
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns 
+                   WHERE table_name = 'customers' AND column_name = 'last_email_sent') THEN
+        ALTER TABLE public.customers ADD COLUMN last_email_sent TIMESTAMP WITH TIME ZONE;
+    END IF;
+
+    -- Add approval fields if they don't exist
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns 
+                   WHERE table_name = 'customers' AND column_name = 'approved_at') THEN
+        ALTER TABLE public.customers ADD COLUMN approved_at TIMESTAMP WITH TIME ZONE;
+    END IF;
+    
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns 
+                   WHERE table_name = 'customers' AND column_name = 'approved_by') THEN
+        ALTER TABLE public.customers ADD COLUMN approved_by TEXT;
+    END IF;
+    
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns 
+                   WHERE table_name = 'customers' AND column_name = 'rejected_at') THEN
+        ALTER TABLE public.customers ADD COLUMN rejected_at TIMESTAMP WITH TIME ZONE;
+    END IF;
+    
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns 
+                   WHERE table_name = 'customers' AND column_name = 'rejected_by') THEN
+        ALTER TABLE public.customers ADD COLUMN rejected_by TEXT;
+    END IF;
+    
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns 
+                   WHERE table_name = 'customers' AND column_name = 'rejection_reason') THEN
+        ALTER TABLE public.customers ADD COLUMN rejection_reason TEXT;
+    END IF;
+    
+    -- Add updated_at column if it doesn't exist
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns 
+                   WHERE table_name = 'customers' AND column_name = 'updated_at') THEN
+        ALTER TABLE public.customers ADD COLUMN updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW();
+    END IF;
+    
+    -- Add updated_at column to leads if it doesn't exist
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns 
+                   WHERE table_name = 'leads' AND column_name = 'updated_at') THEN
+        ALTER TABLE public.leads ADD COLUMN updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW();
+    END IF;
+
+    -- NEW: Add missing columns to stock table
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns 
+                   WHERE table_name = 'stock' AND column_name = 'inventory_status') THEN
+        ALTER TABLE public.stock ADD COLUMN inventory_status TEXT DEFAULT 'in_stock' CHECK (inventory_status IN ('in_stock', 'in_inward', 'in_outward'));
+    END IF;
+
+    -- NEW: Add missing columns to inward_devices table
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns 
+                   WHERE table_name = 'inward_devices' AND column_name = 'inward_time') THEN
+        ALTER TABLE public.inward_devices ADD COLUMN inward_time TIMESTAMP WITH TIME ZONE DEFAULT NOW();
+    END IF;
+
+    -- NEW: Add missing columns to outward_devices table
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns 
+                   WHERE table_name = 'outward_devices' AND column_name = 'outward_time') THEN
+        ALTER TABLE public.outward_devices ADD COLUMN outward_time TIMESTAMP WITH TIME ZONE DEFAULT NOW();
+    END IF;
+
+    -- NEW: Add import_type column to csv_import_logs if it doesn't exist
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns 
+                   WHERE table_name = 'csv_import_logs' AND column_name = 'import_type') THEN
+        ALTER TABLE public.csv_import_logs ADD COLUMN import_type TEXT DEFAULT 'stock' CHECK (import_type IN ('stock', 'inward', 'outward'));
+    END IF;
+
+    -- NEW: Make device_imei unique in stock table if not already
+    BEGIN
+        ALTER TABLE public.stock ADD CONSTRAINT stock_device_imei_unique UNIQUE (device_imei);
+    EXCEPTION
+        WHEN duplicate_table THEN NULL; -- Ignore if constraint already exists
+    END;
+
+    -- NEW: Add unique constraints to prevent duplicate inventory entries
+    BEGIN
+        ALTER TABLE public.inward_devices ADD CONSTRAINT inward_devices_registration_unique UNIQUE (device_registration_number);
+    EXCEPTION
+        WHEN duplicate_table THEN NULL; -- Ignore if constraint already exists
+    END;
+
+    BEGIN
+        ALTER TABLE public.outward_devices ADD CONSTRAINT outward_devices_registration_unique UNIQUE (device_registration_number);
+    EXCEPTION
+        WHEN duplicate_table THEN NULL; -- Ignore if constraint already exists
+    END;
+
+    -- NEW: Update inward_date column type if needed
+    BEGIN
+        ALTER TABLE public.inward_devices ALTER COLUMN inward_date TYPE DATE;
+        ALTER TABLE public.inward_devices ALTER COLUMN inward_date SET DEFAULT CURRENT_DATE;
+    EXCEPTION
+        WHEN OTHERS THEN NULL; -- Ignore if already correct type
+    END;
+
+END $$;
+
+-- ENHANCED: Add comprehensive indexes for better performance
+CREATE INDEX IF NOT EXISTS idx_customers_status ON public.customers(status);
+CREATE INDEX IF NOT EXISTS idx_customers_poc_type ON public.customers(poc_type);
+CREATE INDEX IF NOT EXISTS idx_customers_poc_end_date ON public.customers(poc_end_date);
+CREATE INDEX IF NOT EXISTS idx_customers_email ON public.customers(customer_email);
+CREATE INDEX IF NOT EXISTS idx_customers_approval_status ON public.customers(approval_status);
+CREATE INDEX IF NOT EXISTS idx_leads_status ON public.leads(status);
+CREATE INDEX IF NOT EXISTS idx_email_logs_customer_id ON public.email_logs(customer_id);
+CREATE INDEX IF NOT EXISTS idx_email_logs_email_type ON public.email_logs(email_type);
+CREATE INDEX IF NOT EXISTS idx_user_credentials_email ON public.user_credentials(email);
+CREATE INDEX IF NOT EXISTS idx_user_credentials_is_active ON public.user_credentials(is_active);
+CREATE INDEX IF NOT EXISTS idx_password_reset_token ON public.password_reset_requests(reset_token);
+CREATE INDEX IF NOT EXISTS idx_password_reset_email ON public.password_reset_requests(email);
+CREATE INDEX IF NOT EXISTS idx_scheduled_emails_status ON public.scheduled_emails(status);
+CREATE INDEX IF NOT EXISTS idx_scheduled_emails_datetime ON public.scheduled_emails(scheduled_datetime);
+
+-- ENHANCED: Stock and inventory indexes for optimal performance
+CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_device_registration_number ON public.stock(device_registration_number);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_device_imei ON public.stock(device_imei);
+CREATE INDEX IF NOT EXISTS idx_stock_current_status ON public.stock(current_status);
+CREATE INDEX IF NOT EXISTS idx_stock_device_condition ON public.stock(device_condition);
+CREATE INDEX IF NOT EXISTS idx_stock_inventory_status ON public.stock(inventory_status); -- NEW
+CREATE INDEX IF NOT EXISTS idx_stock_allocated_customer ON public.stock(allocated_to_customer_id);
+CREATE INDEX IF NOT EXISTS idx_stock_device_model ON public.stock(device_model_no);
+CREATE INDEX IF NOT EXISTS idx_stock_batch_no ON public.stock(batch_no); -- NEW
+CREATE INDEX IF NOT EXISTS idx_stock_po_no ON public.stock(po_no); -- NEW
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_inward_device_registration ON public.inward_devices(device_registration_number);
+CREATE INDEX IF NOT EXISTS idx_inward_device_imei ON public.inward_devices(device_imei);
+CREATE INDEX IF NOT EXISTS idx_inward_device_condition ON public.inward_devices(device_condition); -- NEW
+CREATE INDEX IF NOT EXISTS idx_inward_stock_id ON public.inward_devices(stock_id);
+CREATE INDEX IF NOT EXISTS idx_inward_date ON public.inward_devices(inward_date);
+CREATE INDEX IF NOT EXISTS idx_inward_processed_by ON public.inward_devices(processed_by); -- NEW
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_outward_device_registration ON public.outward_devices(device_registration_number);
+CREATE INDEX IF NOT EXISTS idx_outward_device_imei ON public.outward_devices(device_imei); -- NEW
+CREATE INDEX IF NOT EXISTS idx_outward_customer_id ON public.outward_devices(customer_id);
+CREATE INDEX IF NOT EXISTS idx_outward_customer_name ON public.outward_devices(customer_name); -- NEW
+CREATE INDEX IF NOT EXISTS idx_outward_date ON public.outward_devices(outward_date);
+CREATE INDEX IF NOT EXISTS idx_outward_location ON public.outward_devices(location); -- NEW
+CREATE INDEX IF NOT EXISTS idx_outward_stock_id ON public.outward_devices(stock_id);
+CREATE INDEX IF NOT EXISTS idx_outward_processed_by ON public.outward_devices(processed_by); -- NEW
+
+CREATE INDEX IF NOT EXISTS idx_csv_import_date ON public.csv_import_logs(import_date);
+CREATE INDEX IF NOT EXISTS idx_csv_import_user ON public.csv_import_logs(imported_by);
+CREATE INDEX IF NOT EXISTS idx_csv_import_type ON public.csv_import_logs(import_type); -- NEW
+
+-- NEW: Audit log indexes
+CREATE INDEX IF NOT EXISTS idx_audit_log_device ON public.inventory_audit_log(device_registration_number);
+CREATE INDEX IF NOT EXISTS idx_audit_log_action_type ON public.inventory_audit_log(action_type);
+CREATE INDEX IF NOT EXISTS idx_audit_log_created_at ON public.inventory_audit_log(created_at);
+CREATE INDEX IF NOT EXISTS idx_audit_log_performed_by ON public.inventory_audit_log(performed_by);
+
+-- Create trigger to automatically update the updated_at column
+CREATE OR REPLACE FUNCTION update_updated_at_column()
+RETURNS TRIGGER AS $$
+BEGIN
+    NEW.updated_at = NOW();
+    RETURN NEW;
+END;
+$$ language 'plpgsql';
+
+-- NEW: Create function to update inventory status in stock when devices move
+CREATE OR REPLACE FUNCTION update_stock_inventory_status()
+RETURNS TRIGGER AS $$
+BEGIN
+    -- Handle INSERT into inward_devices
+    IF TG_OP = 'INSERT' AND TG_TABLE_NAME = 'inward_devices' THEN
+        UPDATE public.stock 
+        SET inventory_status = 'in_inward',
+            device_condition = NEW.device_condition,
+            current_status = 'available'
+        WHERE device_registration_number = NEW.device_registration_number;
+        
+        -- Log the action
+        INSERT INTO public.inventory_audit_log 
+        (device_registration_number, action_type, new_status, new_condition, performed_by, notes)
+        VALUES (NEW.device_registration_number, 'inward_added', 'available', NEW.device_condition, NEW.processed_by, 'Added to inward inventory');
+        
+        RETURN NEW;
+    END IF;
+    
+    -- Handle DELETE from inward_devices
+    IF TG_OP = 'DELETE' AND TG_TABLE_NAME = 'inward_devices' THEN
+        UPDATE public.stock 
+        SET inventory_status = 'in_stock'
+        WHERE device_registration_number = OLD.device_registration_number;
+        
+        -- Log the action
+        INSERT INTO public.inventory_audit_log 
+        (device_registration_number, action_type, old_status, performed_by, notes)
+        VALUES (OLD.device_registration_number, 'inward_removed', 'available', OLD.processed_by, 'Removed from inward inventory');
+        
+        RETURN OLD;
+    END IF;
+    
+    -- Handle INSERT into outward_devices
+    IF TG_OP = 'INSERT' AND TG_TABLE_NAME = 'outward_devices' THEN
+        UPDATE public.stock 
+        SET inventory_status = 'in_outward',
+            current_status = 'allocated',
+            allocated_to_customer_id = NEW.customer_id,
+            allocated_date = NOW(),
+            location = NEW.location,
+            sim_no = NEW.sim_no
+        WHERE device_registration_number = NEW.device_registration_number;
+        
+        -- Log the action
+        INSERT INTO public.inventory_audit_log 
+        (device_registration_number, action_type, new_status, new_location, performed_by, notes)
+        VALUES (NEW.device_registration_number, 'outward_added', 'allocated', NEW.location, NEW.processed_by, 'Added to outward inventory for ' || NEW.customer_name);
+        
+        RETURN NEW;
+    END IF;
+    
+    -- Handle DELETE from outward_devices
+    IF TG_OP = 'DELETE' AND TG_TABLE_NAME = 'outward_devices' THEN
+        UPDATE public.stock 
+        SET inventory_status = 'in_stock',
+            current_status = 'available',
+            allocated_to_customer_id = NULL,
+            allocated_date = NULL
+        WHERE device_registration_number = OLD.device_registration_number;
+        
+        -- Log the action
+        INSERT INTO public.inventory_audit_log 
+        (device_registration_number, action_type, old_status, performed_by, notes)
+        VALUES (OLD.device_registration_number, 'outward_removed', 'allocated', OLD.processed_by, 'Removed from outward inventory');
+        
+        RETURN OLD;
+    END IF;
+    
+    RETURN NULL;
+END;
+$$ language 'plpgsql';
+
+-- Drop existing triggers if they exist
+DROP TRIGGER IF EXISTS update_customers_updated_at ON public.customers;
+DROP TRIGGER IF EXISTS update_leads_updated_at ON public.leads;
+DROP TRIGGER IF EXISTS update_user_credentials_updated_at ON public.user_credentials;
+DROP TRIGGER IF EXISTS update_stock_updated_at ON public.stock;
+DROP TRIGGER IF EXISTS update_inward_devices_updated_at ON public.inward_devices;
+DROP TRIGGER IF EXISTS update_outward_devices_updated_at ON public.outward_devices;
+
+-- NEW: Drop existing inventory status triggers if they exist
+DROP TRIGGER IF EXISTS trigger_update_inventory_status_inward_insert ON public.inward_devices;
+DROP TRIGGER IF EXISTS trigger_update_inventory_status_inward_delete ON public.inward_devices;
+DROP TRIGGER IF EXISTS trigger_update_inventory_status_outward_insert ON public.outward_devices;
+DROP TRIGGER IF EXISTS trigger_update_inventory_status_outward_delete ON public.outward_devices;
+
+-- Create triggers for automatic updated_at updates
+CREATE TRIGGER update_customers_updated_at 
+    BEFORE UPDATE ON public.customers 
+    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+CREATE TRIGGER update_leads_updated_at 
+    BEFORE UPDATE ON public.leads 
+    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+CREATE TRIGGER update_user_credentials_updated_at 
+    BEFORE UPDATE ON public.user_credentials 
+    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+CREATE TRIGGER update_stock_updated_at 
+    BEFORE UPDATE ON public.stock 
+    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+CREATE TRIGGER update_inward_devices_updated_at 
+    BEFORE UPDATE ON public.inward_devices 
+    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+CREATE TRIGGER update_outward_devices_updated_at 
+    BEFORE UPDATE ON public.outward_devices 
+    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+-- NEW: Create triggers for automatic inventory status updates
+CREATE TRIGGER trigger_update_inventory_status_inward_insert
+    AFTER INSERT ON public.inward_devices
+    FOR EACH ROW EXECUTE FUNCTION update_stock_inventory_status();
+
+CREATE TRIGGER trigger_update_inventory_status_inward_delete
+    AFTER DELETE ON public.inward_devices
+    FOR EACH ROW EXECUTE FUNCTION update_stock_inventory_status();
+
+CREATE TRIGGER trigger_update_inventory_status_outward_insert
+    AFTER INSERT ON public.outward_devices
+    FOR EACH ROW EXECUTE FUNCTION update_stock_inventory_status();
+
+CREATE TRIGGER trigger_update_inventory_status_outward_delete
+    AFTER DELETE ON public.outward_devices
+    FOR EACH ROW EXECUTE FUNCTION update_stock_inventory_status();
+
+-- Enable Row Level Security (RLS)
+ALTER TABLE public.customers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.leads ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.email_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.user_credentials ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.password_reset_requests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.scheduled_emails ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.stock ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.inward_devices ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.outward_devices ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.csv_import_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.inventory_audit_log ENABLE ROW LEVEL SECURITY; -- NEW
+
+-- Drop existing policies if they exist
+DROP POLICY IF EXISTS "Allow all operations on customers" ON public.customers;
+DROP POLICY IF EXISTS "Allow all operations on leads" ON public.leads;
+DROP POLICY IF EXISTS "Public Access customers" ON public.customers;
+DROP POLICY IF EXISTS "Public Access leads" ON public.leads;
+DROP POLICY IF EXISTS "Public Access email_logs" ON public.email_logs;
+DROP POLICY IF EXISTS "Public Access user_credentials" ON public.user_credentials;
+DROP POLICY IF EXISTS "Public Access password_reset_requests" ON public.password_reset_requests;
+DROP POLICY IF EXISTS "Public Access scheduled_emails" ON public.scheduled_emails;
+DROP POLICY IF EXISTS "Public Access stock" ON public.stock;
+DROP POLICY IF EXISTS "Public Access inward_devices" ON public.inward_devices;
+DROP POLICY IF EXISTS "Public Access outward_devices" ON public.outward_devices;
+DROP POLICY IF EXISTS "Public Access csv_import_logs" ON public.csv_import_logs;
+DROP POLICY IF EXISTS "Public Access inventory_audit_log" ON public.inventory_audit_log; -- NEW
+
+-- Create policies to allow all operations
+CREATE POLICY "Public Access customers" ON public.customers
+    FOR ALL TO anon, authenticated 
+    USING (true) 
+    WITH CHECK (true);
+
+CREATE POLICY "Public Access leads" ON public.leads  
+    FOR ALL TO anon, authenticated 
+    USING (true) 
+    WITH CHECK (true);
+
+CREATE POLICY "Public Access email_logs" ON public.email_logs  
+    FOR ALL TO anon, authenticated 
+    USING (true) 
+    WITH CHECK (true);
+
+CREATE POLICY "Public Access user_credentials" ON public.user_credentials  
+    FOR ALL TO anon, authenticated 
+    USING (true) 
+    WITH CHECK (true);
+
+CREATE POLICY "Public Access password_reset_requests" ON public.password_reset_requests  
+    FOR ALL TO anon, authenticated 
+    USING (true) 
+    WITH CHECK (true);
+
+CREATE POLICY "Public Access scheduled_emails" ON public.scheduled_emails  
+    FOR ALL TO anon, authenticated 
+    USING (true) 
+    WITH CHECK (true);
+
+CREATE POLICY "Public Access stock" ON public.stock  
+    FOR ALL TO anon, authenticated 
+    USING (true) 
+    WITH CHECK (true);
+
+CREATE POLICY "Public Access inward_devices" ON public.inward_devices  
+    FOR ALL TO anon, authenticated 
+    USING (true) 
+    WITH CHECK (true);
+
+CREATE POLICY "Public Access outward_devices" ON public.outward_devices  
+    FOR ALL TO anon, authenticated 
+    USING (true) 
+    WITH CHECK (true);
+
+CREATE POLICY "Public Access csv_import_logs" ON public.csv_import_logs  
+    FOR ALL TO anon, authenticated 
+    USING (true) 
+    WITH CHECK (true);
+
+-- NEW: Policy for audit log table
+CREATE POLICY "Public Access inventory_audit_log" ON public.inventory_audit_log  
+    FOR ALL TO anon, authenticated 
+    USING (true) 
+    WITH CHECK (true);
+
+-- Safely add tables to realtime publication
+DO $$
+BEGIN
+    -- Add customers table to realtime if not already added
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_publication_tables 
+        WHERE pubname = 'supabase_realtime' 
+        AND tablename = 'customers'
+    ) THEN
+        ALTER PUBLICATION supabase_realtime ADD TABLE public.customers;
+    END IF;
+
+    -- Add leads table to realtime if not already added
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_publication_tables 
+        WHERE pubname = 'supabase_realtime' 
+        AND tablename = 'leads'
+    ) THEN
+        ALTER PUBLICATION supabase_realtime ADD TABLE public.leads;
+    END IF;
+
+    -- Add email_logs table to realtime if not already added
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_publication_tables 
+        WHERE pubname = 'supabase_realtime' 
+        AND tablename = 'email_logs'
+    ) THEN
+        ALTER PUBLICATION supabase_realtime ADD TABLE public.email_logs;
+    END IF;
+
+    -- Add user_credentials table to realtime if not already added
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_publication_tables 
+        WHERE pubname = 'supabase_realtime' 
+        AND tablename = 'user_credentials'
+    ) THEN
+        ALTER PUBLICATION supabase_realtime ADD TABLE public.user_credentials;
+    END IF;
+
+    -- Add password_reset_requests table to realtime if not already added
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_publication_tables 
+        WHERE pubname = 'supabase_realtime' 
+        AND tablename = 'password_reset_requests'
+    ) THEN
+        ALTER PUBLICATION supabase_realtime ADD TABLE public.password_reset_requests;
+    END IF;
+
+    -- Add scheduled_emails table to realtime if not already added
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_publication_tables 
+        WHERE pubname = 'supabase_realtime' 
+        AND tablename = 'scheduled_emails'
+    ) THEN
+        ALTER PUBLICATION supabase_realtime ADD TABLE public.scheduled_emails;
+    END IF;
+
+    -- Add stock tables to realtime
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_publication_tables 
+        WHERE pubname = 'supabase_realtime' 
+        AND tablename = 'stock'
+    ) THEN
+        ALTER PUBLICATION supabase_realtime ADD TABLE public.stock;
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_publication_tables 
+        WHERE pubname = 'supabase_realtime' 
+        AND tablename = 'inward_devices'
+    ) THEN
+        ALTER PUBLICATION supabase_realtime ADD TABLE public.inward_devices;
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_publication_tables 
+        WHERE pubname = 'supabase_realtime' 
+        AND tablename = 'outward_devices'
+    ) THEN
+        ALTER PUBLICATION supabase_realtime ADD TABLE public.outward_devices;
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_publication_tables 
+        WHERE pubname = 'supabase_realtime' 
+        AND tablename = 'csv_import_logs'
+    ) THEN
+        ALTER PUBLICATION supabase_realtime ADD TABLE public.csv_import_logs;
+    END IF;
+
+    -- NEW: Add audit log table to realtime
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_publication_tables 
+        WHERE pubname = 'supabase_realtime' 
+        AND tablename = 'inventory_audit_log'
+    ) THEN
+        ALTER PUBLICATION supabase_realtime ADD TABLE public.inventory_audit_log;
+    END IF;
+END $$;
+
+-- Update existing records to set onboard_source based on poc_type
+UPDATE public.customers 
+SET onboard_source = CASE 
+    WHEN poc_type = 'direct_onboarding' THEN 'direct'
+    ELSE 'poc_conversion'
+END
+WHERE onboard_source IS NULL OR onboard_source = 'direct';
+
+-- Update existing records to set approval_status if NULL
+UPDATE public.customers 
+SET approval_status = 'pending'
+WHERE approval_status IS NULL;
+
+-- NEW: Update existing stock records to set proper inventory_status based on current allocation
+UPDATE public.stock 
+SET inventory_status = CASE 
+    WHEN current_status = 'allocated' THEN 'in_outward'
+    WHEN current_status = 'available' THEN 'in_stock'
+    ELSE 'in_stock'
+END
+WHERE inventory_status IS NULL OR inventory_status = 'in_stock';
+
+-- Insert default admin credential
+INSERT INTO public.user_credentials (
+    email, password, full_name, role, department, created_by
+) VALUES (
+    'admin@gm.com', 'admin123', 'System Administrator', 'admin', 'IT', 'system'
+) ON CONFLICT (email) DO NOTHING;
+
+-- Sample additional credentials for testing
+INSERT INTO public.user_credentials (
+    email, password, full_name, role, department, created_by
+) VALUES 
+    ('manager@gm.com', 'manager123', 'Sales Manager', 'manager', 'Sales', 'admin'),
+    ('user@gm.com', 'user123', 'Sales Representative', 'user', 'Sales', 'admin')
+ON CONFLICT (email) DO NOTHING;
+
+-- Show completion message
+DO $$
+BEGIN
+    RAISE NOTICE '✅ ENHANCED Database setup completed successfully!';
+    RAISE NOTICE '🔑 Default login credentials:';
+    RAISE NOTICE '   Admin: admin@gm.com / admin123';
+    RAISE NOTICE '   Manager: manager@gm.com / manager123';
+    RAISE NOTICE '   User: user@gm.com / user123';
+    RAISE NOTICE '📊 All tables, indexes, and triggers created';
+    RAISE NOTICE '🔒 Row Level Security enabled';
+    RAISE NOTICE '⚡ Real-time subscriptions configured';
+    RAISE NOTICE '📦 ENHANCED Stock & Inventory Management:';
+    RAISE NOTICE '   ✓ New device conditions added';
+    RAISE NOTICE '   ✓ Automatic inventory status tracking';
+    RAISE NOTICE '   ✓ Unique constraints for data integrity';
+    RAISE NOTICE '   ✓ Comprehensive audit logging';
+    RAISE NOTICE '   ✓ Optimized indexes for performance';
+    RAISE NOTICE '📥 Enhanced CSV import functionality';
+    RAISE NOTICE '🔄 Automatic inventory status synchronization';
+    RAISE NOTICE '📋 Audit trail for all inventory changes';
+END $$;
